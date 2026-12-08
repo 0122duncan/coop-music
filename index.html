@@ -5,18 +5,31 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>DrumSync 手機端</title>
 <style>
-  :root { --bg:#F3EFE6; --rust:#A0471B; --caramel:#C48A52; --line:#D9C4A0; --text:#333; --dark:#1E1E1E; }
-  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  :root { --bg:#F3EFE6; --rust:#A0471B; --caramel:#C48A52; --line:#D9C4A0; --text:#333; --dark:#1E1E1E; --me:#A0471B; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; -webkit-user-select:none; user-select:none; }
   body { margin:0; font-family:-apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;
          background:var(--bg); color:var(--text); min-height:100vh; display:flex; flex-direction:column; }
-  header { padding:14px 18px 6px; display:flex; justify-content:space-between; align-items:center; }
-  h1 { font-family:Georgia,"Noto Serif TC",serif; font-size:22px; margin:0; color:var(--rust); }
-  #conn { font-size:13px; padding:3px 10px; border-radius:99px; background:#ccc; color:#fff; }
+  header { padding:14px 18px 6px; display:flex; justify-content:space-between; align-items:center; gap:10px; }
+  h1 { font-family:Georgia,"Noto Serif TC",serif; font-size:22px; margin:0; color:var(--rust); white-space:nowrap; }
+  h1 small { font-family:inherit; font-size:12px; color:#666; font-weight:400; }
+  #conn { font-size:13px; padding:3px 10px; border-radius:99px; background:#ccc; color:#fff; text-align:center; }
   #conn.ok { background:#5d7a52; } #conn.bad { background:var(--rust); }
-  #pads { flex:1; display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:12px 18px; }
-  .pad { border-radius:18px; background:#fff; border:2px solid var(--line); display:flex; align-items:center;
-         justify-content:center; font-size:17px; font-weight:700; min-height:56px; transition:background .25s, transform .25s; }
-  .pad.on { background:var(--caramel); color:#fff; transform:scale(.96); transition:none; }
+  #players { display:flex; flex-wrap:wrap; gap:6px; padding:2px 18px 0; min-height:26px; }
+  .chip { font-size:12px; color:#fff; padding:3px 10px; border-radius:99px; font-variant-numeric:tabular-nums;
+          transition:transform .15s; }
+  .chip.me { outline:2px solid var(--text); outline-offset:1px; }
+  .chip.bump { transform:scale(1.15); transition:none; }
+  #pads { flex:1; display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:12px 18px; touch-action:none; }
+  .pad { position:relative; overflow:hidden; border-radius:18px; background:#fff; border:2px solid var(--line);
+         display:flex; align-items:center; justify-content:center; font-size:17px; font-weight:700; min-height:56px;
+         transition:background .25s, color .25s, transform .25s; touch-action:none; cursor:pointer; }
+  .pad.on { color:#fff; transform:scale(.96); transition:none; }
+  .pad .who { position:absolute; top:6px; right:10px; font-size:11px; font-weight:700; opacity:0; transition:opacity .4s; }
+  .pad .who.show { opacity:1; transition:none; }
+  .ripple { position:absolute; width:20px; height:20px; border-radius:50%; pointer-events:none;
+            transform:translate(-50%,-50%) scale(1); opacity:.55; animation:rip .45s ease-out forwards; }
+  @keyframes rip { to { transform:translate(-50%,-50%) scale(14); opacity:0; } }
+  #hint { text-align:center; font-size:12px; color:#777; margin:-4px 0 8px; }
   #stats { background:var(--dark); color:#eee; margin:0 18px 18px; border-radius:14px; padding:12px 14px;
            display:grid; grid-template-columns:repeat(3,1fr); gap:8px; font-size:12px; }
   #stats b { display:block; font-size:18px; color:#fff; font-variant-numeric:tabular-nums; }
@@ -24,7 +37,7 @@
            align-items:center; justify-content:center; gap:14px; z-index:9; }
   #start button { font-size:22px; padding:16px 40px; border:0; border-radius:14px; background:var(--rust); color:#fff; }
   #start p { margin:0; font-size:13px; color:#666; text-align:center; padding:0 30px; }
-  h1 small { font-family:inherit; font-size:12px; color:#666; font-weight:400; }
+  #start p.err { color:var(--rust); }
 </style>
 </head>
 <body>
@@ -33,7 +46,9 @@
   <p>瀏覽器規定要先點一下才能出聲音。<br>iPhone 請關掉靜音鍵。</p>
 </div>
 <header><h1>DrumSync <small id="mode"></small></h1><span id="conn">未連線</span></header>
+<div id="players"></div>
 <div id="pads"></div>
+<div id="hint">點鼓也可以一起打：每個人一個顏色，大家都聽得到</div>
 <div id="stats">
   <div>單向延遲<b id="lat">–</b></div>
   <div>p95 延遲<b id="p95">–</b></div>
@@ -53,11 +68,18 @@ const ON_PAGES = location.hostname.endsWith("github.io");
 // 和 protocol.py 的 PADS 同順序（照鼓組由左到右）
 const PADS = ["crash", "hihat", "hihat_pedal", "snare", "tom_hi", "kick", "tom_mid", "tom_low", "crash_r", "ride"];
 const NAMES = ["左 Crash", "Hi-hat", "左踏板", "小鼓", "高音 Tom", "大鼓", "低音 Tom", "落地鼓", "右 Crash", "Ride"];
+// 和 protocol.py 的 PLAYER_COLORS 同順序：0 = 電腦鍵盤，1 起 = 手機
+const COLORS = ["#A0471B", "#2A7F8F", "#5D7A52", "#7A4E8C", "#3A62A8", "#C2577A", "#8C7A1E", "#4F5B66"];
+const color = (p) => COLORS[p % COLORS.length];
+const pname = (p) => (p === 0 ? "電腦" : "P" + p);
 // 手機畫面：上排鈸、中間鼓、下排腳
 const LAYOUT = [0, 8, 1, 9, 4, 6, 3, 7, 2, 5];
 document.getElementById("pads").innerHTML =
-  LAYOUT.map((i) => `<div class="pad" id="pad${i}">${NAMES[i]}</div>`).join("");
+  LAYOUT.map((i) => `<div class="pad" id="pad${i}" data-pad="${i}">${NAMES[i]}<span class="who"></span></div>`).join("");
 let ctx, buffers = [], ws;
+let me = null;               // 自己是幾號玩家（伺服器在 hello 裡告訴我們）
+let roster = [];             // [{id, name, mode}]
+const hitsBy = {};           // 每個玩家打了幾下（從收到的打擊數）
 
 // ---------- 校時（和 TCP 估 RTT 用同一套 EWMA，課本 03 p87–89） ----------
 const ALPHA = 0.125, BETA = 0.25;
@@ -82,14 +104,19 @@ function onPong(m) {
   $("dev").textContent = devRTT.toFixed(1) + " ms";
 }
 
-// ---------- 打擊 ----------
+// ---------- 收到打擊（電腦或其他手機打的，也包括自己打的回音） ----------
 let lastSeq = 0, count = 0, gaps = 0, lats = [];
 function onHit(buf) {
   const recv = performance.now();
+  if (buf.byteLength < 16) return;
   const v = new DataView(buf);
-  const pad = v.getUint8(2), vel = v.getUint8(3), seq = v.getUint32(4, true), sendTime = v.getFloat64(8, true);
-  play(pad, vel);
-  flash(pad);
+  const player = v.getUint8(1), pad = v.getUint8(2), vel = v.getUint8(3);
+  const seq = v.getUint32(4, true), sendTime = v.getFloat64(8, true);
+  if (pad >= PADS.length) return;
+  // 自己打的已經在按下去時播過了，回音只拿來算延遲，不再播一次
+  if (player !== me) { play(pad, vel, player); flash(pad, player); }
+  hitsBy[player] = (hitsBy[player] || 0) + 1;
+  bumpChip(player);
   if (lastSeq && seq > lastSeq + 1) gaps += seq - lastSeq - 1;
   lastSeq = Math.max(lastSeq, seq);
   count++;
@@ -100,24 +127,92 @@ function onHit(buf) {
   const sorted = [...lats].sort((a, b) => a - b);
   $("lat").textContent = lat.toFixed(1) + " ms";
   $("p95").textContent = sorted[Math.floor(sorted.length * 0.95)].toFixed(1) + " ms";
-  ws.send(JSON.stringify({ type: "stat", seq, pad, latency: lat, rtt: estRTT, devrtt: devRTT }));
+  send(JSON.stringify({ type: "stat", seq, pad, latency: lat, rtt: estRTT, devrtt: devRTT }));
 }
 
-function play(pad, vel) {
-  if (!buffers[pad]) return;
+// ---------- 自己點鼓 → 馬上播（不等網路）＋ 送給電腦和其他人 ----------
+let mySeq = 0;
+function tap(pad) {
+  unlockAudio();
+  play(pad, 110, me ?? 1);
+  flash(pad, me ?? 1);
+  if (!ws || ws.readyState !== 1) return;
+  const b = new ArrayBuffer(16), v = new DataView(b);
+  v.setUint8(0, 1);                 // type = HIT
+  v.setUint8(1, 0);                 // player：伺服器會蓋成我們的編號
+  v.setUint8(2, pad); v.setUint8(3, 110);
+  v.setUint32(4, ++mySeq, true);
+  // 送出時間換成「伺服器時鐘」，伺服器才算得出上行延遲；還沒校時好就填 -1
+  v.setFloat64(8, offset === null ? -1 : performance.now() + offset, true);
+  ws.send(b);
+}
+document.getElementById("pads").addEventListener("pointerdown", (e) => {
+  const el = e.target.closest(".pad"); if (!el) return;
+  e.preventDefault();
+  tap(+el.dataset.pad);
+  const r = el.getBoundingClientRect();
+  ripple(el, e.clientX - r.left, e.clientY - r.top, color(me ?? 1));
+});
+
+// ---------- 聲音 ----------
+function play(pad, vel, player) {
+  if (!ctx || !buffers[pad]) return;
   const src = ctx.createBufferSource(), g = ctx.createGain();
   src.buffer = buffers[pad];
   g.gain.value = 0.3 + 0.7 * (vel / 127);
-  src.connect(g).connect(ctx.destination);
+  src.connect(g);
+  let out = g;
+  // 不同的人左右稍微分開（電腦在正中間），多人一起打時聽得出是誰
+  if (player && ctx.createStereoPanner) {
+    const p = ctx.createStereoPanner();
+    p.pan.value = (((player - 1) % 4) - 1.5) / 3;
+    g.connect(p); out = p;
+  }
+  out.connect(ctx.destination);
   src.start(0);
 }
-function flash(pad) {
-  const el = $("pad" + pad); el.classList.add("on");
-  setTimeout(() => el.classList.remove("on"), 70);
+// 手機切到背景、接電話、鎖螢幕後，瀏覽器會把音訊暫停（iOS 會變成 interrupted），回來時要叫醒
+function unlockAudio() { if (ctx && ctx.state !== "running") ctx.resume().catch(() => {}); }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) unlockAudio(); });
+document.addEventListener("touchend", unlockAudio, { passive: true });
+
+// ---------- 效果 ----------
+const flashTimers = {};
+function flash(pad, player) {
+  const el = $("pad" + pad), c = color(player);
+  el.classList.add("on");
+  el.style.background = c; el.style.borderColor = c;
+  const who = el.querySelector(".who");
+  who.textContent = player === me ? "你" : pname(player);
+  who.classList.add("show");
+  clearTimeout(flashTimers[pad]);
+  flashTimers[pad] = setTimeout(() => {
+    el.classList.remove("on"); el.style.background = ""; el.style.borderColor = "";
+    who.classList.remove("show");
+  }, 90);
+  if (player !== me) ripple(el, el.clientWidth / 2, el.clientHeight / 2, c);
+}
+function ripple(el, x, y, c) {
+  const d = document.createElement("span");
+  d.className = "ripple"; d.style.left = x + "px"; d.style.top = y + "px"; d.style.background = c;
+  el.appendChild(d);
+  setTimeout(() => d.remove(), 460);
+}
+function renderPlayers() {
+  $("players").innerHTML = roster.map((p) =>
+    `<span class="chip${p.id === me ? " me" : ""}" id="chip${p.id}" style="background:${color(p.id)}">` +
+    `${p.id === me ? "你 " : ""}${pname(p.id)}${p.mode === "tunnel" ? "·遠端" : ""} <b>${hitsBy[p.id] || 0}</b></span>`
+  ).join("");
+}
+function bumpChip(player) {
+  const el = $("chip" + player); if (!el) return;
+  el.querySelector("b").textContent = hitsBy[player];
+  el.classList.add("bump"); setTimeout(() => el.classList.remove("bump"), 80);
 }
 
 // ---------- 連線 ----------
-let pingTimer, fails = 0;
+let pingTimer, burstTimer, fails = 0;
+function send(s) { if (ws && ws.readyState === 1) ws.send(s); }
 function connect() {
   ws = new WebSocket(WS_URL);
   ws.binaryType = "arraybuffer";
@@ -125,25 +220,29 @@ function connect() {
     ws.everOpen = true;
     setConn("已連線", "ok");
     let n = 0;
-    const ping = () => ws.readyState === 1 && ws.send(JSON.stringify({ type: "ping", t0: performance.now() }));
+    const ping = () => send(JSON.stringify({ type: "ping", t0: performance.now() }));
     // 剛連上時密集校時 5 次，之後每秒一次
-    const burst = setInterval(() => { ping(); if (++n >= 5) clearInterval(burst); }, 200);
+    burstTimer = setInterval(() => { ping(); if (++n >= 5) clearInterval(burstTimer); }, 200);
     pingTimer = setInterval(ping, 1000);
   };
   ws.onmessage = (e) => {
-    if (typeof e.data === "string") {
-      const m = JSON.parse(e.data);
-      if (m.type === "pong") onPong(m);
-      else if (m.type === "hello") $("mode").textContent = m.mode === "tunnel" ? "跨網路" : "區網";
-    }
-    else onHit(e.data);
+    if (typeof e.data !== "string") return onHit(e.data);
+    let m; try { m = JSON.parse(e.data); } catch { return; }
+    if (m.type === "pong") onPong(m);
+    else if (m.type === "hello") {
+      $("mode").textContent = m.mode === "tunnel" ? "跨網路" : "區網";
+      me = m.player ?? null;
+      document.documentElement.style.setProperty("--me", color(me ?? 1));
+      renderPlayers();
+    } else if (m.type === "players") { roster = m.list || []; renderPlayers(); }
   };
   ws.onclose = () => {
-    clearInterval(pingTimer);
+    clearInterval(pingTimer); clearInterval(burstTimer);
     fails = ws.everOpen ? 0 : fails + 1;
     // 跨網路模式一直連不上，多半是這個 Wi-Fi 的路由器擋了 trycloudflare.com 的網域，換行動網路就好
     setConn(PARAMS.get("ws") && fails >= 5 ? "連不到電腦：關掉 Wi-Fi 改用行動網路試試" : "斷線，重連中…", "bad");
-    setTimeout(connect, 1000);
+    // 重連越來越慢（最多 5 秒），電腦關掉時不要一直狂連
+    setTimeout(connect, Math.min(5000, 1000 * (1 + fails)));
   };
 }
 function setConn(t, c) { const el = $("conn"); el.textContent = t; el.className = c; }
@@ -156,12 +255,25 @@ if (ON_PAGES && !PARAMS.get("ws")) {
 }
 
 if ($("go")) $("go").onclick = async () => {
-  ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
-  await ctx.resume();
-  buffers = await Promise.all(PADS.map(async (p) => {
-    const r = await fetch(`sounds/${p}.wav`);  // 相對路徑：GitHub Pages 在子目錄底下也能用
-    return ctx.decodeAudioData(await r.arrayBuffer());
-  }));
+  const btn = $("go");
+  btn.disabled = true; btn.textContent = "載入鼓聲中…";
+  try {
+    ctx = ctx || new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
+    await ctx.resume();
+    buffers = await Promise.all(PADS.map(async (p) => {
+      const r = await fetch(`sounds/${p}.wav`);  // 相對路徑：GitHub Pages 在子目錄底下也能用
+      if (!r.ok) throw new Error(`${p}.wav（${r.status}）`);
+      // Safari 舊版的 decodeAudioData 只支援 callback 寫法
+      const data = await r.arrayBuffer();
+      return new Promise((ok, bad) => ctx.decodeAudioData(data, ok, bad));
+    }));
+  } catch (err) {
+    // 以前這裡失敗會整個卡住沒反應；現在顯示原因，可以再按一次
+    btn.disabled = false; btn.textContent = "再試一次";
+    const p = document.querySelector("#start p");
+    p.className = "err"; p.textContent = "鼓聲載入失敗：" + (err && err.message || err) + "。檢查網路後再按一次。";
+    return;
+  }
   $("start").remove();
   connect();
 };
