@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>DrumSync 手機端</title>
+<style>
+  :root { --bg:#F3EFE6; --rust:#A0471B; --caramel:#C48A52; --line:#D9C4A0; --text:#333; --dark:#1E1E1E; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; font-family:-apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;
+         background:var(--bg); color:var(--text); min-height:100vh; display:flex; flex-direction:column; }
+  header { padding:14px 18px 6px; display:flex; justify-content:space-between; align-items:center; }
+  h1 { font-family:Georgia,"Noto Serif TC",serif; font-size:22px; margin:0; color:var(--rust); }
+  #conn { font-size:13px; padding:3px 10px; border-radius:99px; background:#ccc; color:#fff; }
+  #conn.ok { background:#5d7a52; } #conn.bad { background:var(--rust); }
+  #pads { flex:1; display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:12px 18px; }
+  .pad { border-radius:18px; background:#fff; border:2px solid var(--line); display:flex; align-items:center;
+         justify-content:center; font-size:17px; font-weight:700; min-height:56px; transition:background .25s, transform .25s; }
+  .pad.on { background:var(--caramel); color:#fff; transform:scale(.96); transition:none; }
+  #stats { background:var(--dark); color:#eee; margin:0 18px 18px; border-radius:14px; padding:12px 14px;
+           display:grid; grid-template-columns:repeat(3,1fr); gap:8px; font-size:12px; }
+  #stats b { display:block; font-size:18px; color:#fff; font-variant-numeric:tabular-nums; }
+  #start { position:fixed; inset:0; background:rgba(243,239,230,.97); display:flex; flex-direction:column;
+           align-items:center; justify-content:center; gap:14px; z-index:9; }
+  #start button { font-size:22px; padding:16px 40px; border:0; border-radius:14px; background:var(--rust); color:#fff; }
+  #start p { margin:0; font-size:13px; color:#666; text-align:center; padding:0 30px; }
+  h1 small { font-family:inherit; font-size:12px; color:#666; font-weight:400; }
+</style>
+</head>
+<body>
+<div id="start">
+  <button id="go">點我開始</button>
+  <p>瀏覽器規定要先點一下才能出聲音。<br>iPhone 請關掉靜音鍵。</p>
+</div>
+<header><h1>DrumSync <small id="mode"></small></h1><span id="conn">未連線</span></header>
+<div id="pads"></div>
+<div id="stats">
+  <div>單向延遲<b id="lat">–</b></div>
+  <div>p95 延遲<b id="p95">–</b></div>
+  <div>已收打擊<b id="cnt">0</b></div>
+  <div>RTT（EWMA）<b id="rtt">–</b></div>
+  <div>DevRTT<b id="dev">–</b></div>
+  <div>序號缺漏<b id="gap">0</b></div>
+</div>
+<script>
+// ---------- 連到哪台伺服器 ----------
+// 區網：網頁就是電腦的伺服器給的，直接連同一台（ws://）。
+// 跨網路：網頁放在 GitHub Pages（https），QR code 會把電腦的 Cloudflare Tunnel 位址帶進 ?ws=wss://...
+const PARAMS = new URLSearchParams(location.search);
+const WS_URL = PARAMS.get("ws") || `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+const ON_PAGES = location.hostname.endsWith("github.io");
+
+// 和 protocol.py 的 PADS 同順序（照鼓組由左到右）
+const PADS = ["crash", "hihat", "hihat_pedal", "snare", "tom_hi", "kick", "tom_mid", "tom_low", "crash_r", "ride"];
+const NAMES = ["左 Crash", "Hi-hat", "左踏板", "小鼓", "高音 Tom", "大鼓", "低音 Tom", "落地鼓", "右 Crash", "Ride"];
+// 手機畫面：上排鈸、中間鼓、下排腳
+const LAYOUT = [0, 8, 1, 9, 4, 6, 3, 7, 2, 5];
+document.getElementById("pads").innerHTML =
+  LAYOUT.map((i) => `<div class="pad" id="pad${i}">${NAMES[i]}</div>`).join("");
+let ctx, buffers = [], ws;
+
+// ---------- 校時（和 TCP 估 RTT 用同一套 EWMA，課本 03 p87–89） ----------
+const ALPHA = 0.125, BETA = 0.25;
+let estRTT = null, devRTT = 0;
+let samples = [];      // 最近幾次 {rtt, offset}
+let offset = null;     // 伺服器時間 ≈ 手機時間 + offset
+
+function onPong(m) {
+  const t3 = performance.now();
+  const rtt = t3 - m.t0;
+  // 假設去程和回程一樣久：伺服器回覆的瞬間，手機時間約是 (t0+t3)/2
+  const off = m.ts - (m.t0 + t3) / 2;
+  if (estRTT === null) { estRTT = rtt; devRTT = rtt / 2; }
+  else {
+    devRTT = (1 - BETA) * devRTT + BETA * Math.abs(rtt - estRTT);
+    estRTT = (1 - ALPHA) * estRTT + ALPHA * rtt;
+  }
+  // RTT 越小，「去回各半」的假設越準 → 取最近 8 次裡 RTT 最小那次的 offset（NTP 的做法）
+  samples.push({ rtt, off }); if (samples.length > 8) samples.shift();
+  offset = samples.reduce((a, b) => (b.rtt < a.rtt ? b : a)).off;
+  $("rtt").textContent = estRTT.toFixed(1) + " ms";
+  $("dev").textContent = devRTT.toFixed(1) + " ms";
+}
+
+// ---------- 打擊 ----------
+let lastSeq = 0, count = 0, gaps = 0, lats = [];
+function onHit(buf) {
+  const recv = performance.now();
+  const v = new DataView(buf);
+  const pad = v.getUint8(2), vel = v.getUint8(3), seq = v.getUint32(4, true), sendTime = v.getFloat64(8, true);
+  play(pad, vel);
+  flash(pad);
+  if (lastSeq && seq > lastSeq + 1) gaps += seq - lastSeq - 1;
+  lastSeq = Math.max(lastSeq, seq);
+  count++;
+  $("cnt").textContent = count; $("gap").textContent = gaps;
+  if (offset === null) return;
+  const lat = recv + offset - sendTime;
+  lats.push(lat); if (lats.length > 50) lats.shift();
+  const sorted = [...lats].sort((a, b) => a - b);
+  $("lat").textContent = lat.toFixed(1) + " ms";
+  $("p95").textContent = sorted[Math.floor(sorted.length * 0.95)].toFixed(1) + " ms";
+  ws.send(JSON.stringify({ type: "stat", seq, pad, latency: lat, rtt: estRTT, devrtt: devRTT }));
+}
+
+function play(pad, vel) {
+  if (!buffers[pad]) return;
+  const src = ctx.createBufferSource(), g = ctx.createGain();
+  src.buffer = buffers[pad];
+  g.gain.value = 0.3 + 0.7 * (vel / 127);
+  src.connect(g).connect(ctx.destination);
+  src.start(0);
+}
+function flash(pad) {
+  const el = $("pad" + pad); el.classList.add("on");
+  setTimeout(() => el.classList.remove("on"), 70);
+}
+
+// ---------- 連線 ----------
+let pingTimer, fails = 0;
+function connect() {
+  ws = new WebSocket(WS_URL);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    ws.everOpen = true;
+    setConn("已連線", "ok");
+    let n = 0;
+    const ping = () => ws.readyState === 1 && ws.send(JSON.stringify({ type: "ping", t0: performance.now() }));
+    // 剛連上時密集校時 5 次，之後每秒一次
+    const burst = setInterval(() => { ping(); if (++n >= 5) clearInterval(burst); }, 200);
+    pingTimer = setInterval(ping, 1000);
+  };
+  ws.onmessage = (e) => {
+    if (typeof e.data === "string") {
+      const m = JSON.parse(e.data);
+      if (m.type === "pong") onPong(m);
+      else if (m.type === "hello") $("mode").textContent = m.mode === "tunnel" ? "跨網路" : "區網";
+    }
+    else onHit(e.data);
+  };
+  ws.onclose = () => {
+    clearInterval(pingTimer);
+    fails = ws.everOpen ? 0 : fails + 1;
+    // 跨網路模式一直連不上，多半是這個 Wi-Fi 的路由器擋了 trycloudflare.com 的網域，換行動網路就好
+    setConn(PARAMS.get("ws") && fails >= 5 ? "連不到電腦：關掉 Wi-Fi 改用行動網路試試" : "斷線，重連中…", "bad");
+    setTimeout(connect, 1000);
+  };
+}
+function setConn(t, c) { const el = $("conn"); el.textContent = t; el.className = c; }
+const $ = (id) => document.getElementById(id);
+
+if (ON_PAGES && !PARAMS.get("ws")) {
+  // 在 GitHub Pages 上卻沒帶電腦的位址，不知道要連去哪裡
+  document.querySelector("#start").innerHTML =
+    "<p>請用電腦畫面上的 QR code 打開這個網頁。<br>（電腦要用 --tunnel 啟動）</p>";
+}
+
+if ($("go")) $("go").onclick = async () => {
+  ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
+  await ctx.resume();
+  buffers = await Promise.all(PADS.map(async (p) => {
+    const r = await fetch(`sounds/${p}.wav`);  // 相對路徑：GitHub Pages 在子目錄底下也能用
+    return ctx.decodeAudioData(await r.arrayBuffer());
+  }));
+  $("start").remove();
+  connect();
+};
+</script>
+</body>
+</html>
