@@ -20,6 +20,8 @@
           transition:transform .15s; }
   .chip.me { outline:2px solid var(--text); outline-offset:1px; }
   .chip.bump { transform:scale(1.15); transition:none; }
+  .chip { cursor:pointer; user-select:none; -webkit-user-select:none; }
+  .chip.muted { opacity:.4; text-decoration:line-through; }
   #pads { flex:1; display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:12px 18px; touch-action:none; }
   .pad { position:relative; overflow:hidden; border-radius:18px; background:#fff; border:2px solid var(--line);
          display:flex; align-items:center; justify-content:center; font-size:17px; font-weight:700; min-height:56px;
@@ -217,8 +219,9 @@ document.getElementById("pads").addEventListener("pointerdown", onPadDown);
 document.getElementById("bass").addEventListener("pointerdown", onPadDown);
 
 // ---------- 聲音 ----------
+const muted = new Set();   // 點上方玩家籤靜音的人（只影響這支手機自己聽到的聲音）
 function play(pad, vel, player) {
-  if (!ctx || !buffers[pad]) return;
+  if (!ctx || !buffers[pad] || muted.has(player)) return;
   const src = ctx.createBufferSource(), g = ctx.createGain();
   src.buffer = buffers[pad];
   g.gain.value = 0.3 + 0.7 * (vel / 127);
@@ -262,11 +265,18 @@ function ripple(el, x, y, c) {
 }
 function renderPlayers() {
   $("players").innerHTML = roster.map((p) =>
-    `<span class="chip${p.id === me ? " me" : ""}" id="chip${p.id}" style="background:${color(p.id)}">` +
+    `<span class="chip${p.id === me ? " me" : ""}${muted.has(p.id) ? " muted" : ""}" id="chip${p.id}" data-id="${p.id}" style="background:${color(p.id)}">` +
+    `${muted.has(p.id) ? "🔇 " : ""}` +
     `${p.id === me ? "你 " : ""}${pname(p.id)}${INST_NAME[p.inst] ? " " + INST_NAME[p.inst] : ""}` +
     `${p.mode === "tunnel" ? "·遠端" : ""} <b>${hitsBy[p.id] || 0}</b></span>`
   ).join("");
 }
+$("players").addEventListener("click", (e) => {
+  const el = e.target.closest(".chip"); if (!el) return;
+  const id = +el.dataset.id;
+  muted.has(id) ? muted.delete(id) : muted.add(id);
+  renderPlayers();
+});
 function bumpChip(player) {
   const el = $("chip" + player); if (!el) return;
   el.querySelector("b").textContent = hitsBy[player];
