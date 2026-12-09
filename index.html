@@ -597,7 +597,8 @@ rtcSel.addEventListener("change", () => {
 });
 
 // ---------- 連線 ----------
-let pingTimer, burstTimer, fails = 0;
+let pingTimer, burstTimer, fails = 0, lastRx = 0;
+const PONG_TIMEOUT = +(PARAMS.get("pongto") || 3000);   // 0 = 關掉（實驗對照用）
 function send(s) { if (ws && ws.readyState === 1) ws.send(s); }
 async function connect() {
   if (FROM_CONFIG && !(await loadConfig())) {
@@ -614,9 +615,19 @@ async function connect() {
     let n = 0;
     const ping = () => send(JSON.stringify({ type: "ping", t0: performance.now() }));
     burstTimer = setInterval(() => { ping(); if (++n >= 5) clearInterval(burstTimer); }, 200);
-    pingTimer = setInterval(ping, 1000);
+    lastRx = performance.now();
+    // 半開連線偵測：3 秒什麼都沒收到（每秒都有 pong），就當斷線，自己重連
+    pingTimer = setInterval(() => {
+      ping();
+      if (PONG_TIMEOUT && performance.now() - lastRx > PONG_TIMEOUT) {
+        const old = ws; old.onmessage = null; old.onclose = null;
+        try { old.close(); } catch {}
+        onLost(old);
+      }
+    }, 1000);
   };
   ws.onmessage = (e) => {
+    lastRx = performance.now();
     if (typeof e.data !== "string") return onHit(e.data);
     let m; try { m = JSON.parse(e.data); } catch { return; }
     if (m.type === "pong") onPong(m);
@@ -642,15 +653,17 @@ async function connect() {
       renderPlayers();
     } else if (m.type === "players") { roster = m.list || []; renderPlayers(); }
   };
-  ws.onclose = () => {
+  ws.onclose = () => onLost(ws);
+}
+function onLost(sock) {
     clearInterval(pingTimer); clearInterval(burstTimer);
     if (pc) { pc.close(); pc = dc = null; }
-    fails = ws.everOpen ? 0 : fails + 1;
+    fails = sock.everOpen ? 0 : fails + 1;
     const stuck = fails >= 5 && (PARAMS.get("ws") || FROM_CONFIG);
     setConn(!stuck ? "斷線，重連中…" : FROM_CONFIG ? "連不到電腦：電腦剛重開的話等 1 分鐘，網頁會自己換到新位址"
                                     : "連不到電腦：關掉 Wi-Fi 改用行動網路試試", "bad");
-    setTimeout(connect, Math.min(5000, 1000 * (1 + fails)));
-  };
+    // 剛才還連著（fails=0）就馬上重連；連不上才慢慢拉長間隔
+    setTimeout(connect, fails ? Math.min(5000, 1000 * fails) : 100);
 }
 function setConn(t, c) { $("conn").className = c; $("conn").title = t; $("connText").textContent = t;
   if (c === "bad") $("ping").textContent = t.length > 8 ? t : "斷線"; }
