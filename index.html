@@ -53,6 +53,8 @@
   .pad.str small { font-size:11px; font-weight:400; color:#777; }
   .pad.str.on small { color:#fff; }
   #hint { text-align:center; font-size:12px; color:#777; margin:-4px 0 8px; }
+  #netsel { margin:0 18px 12px; font-size:13px; color:var(--muted,#777); display:flex; gap:6px; align-items:center; }
+  #netsel select { font:inherit; padding:3px 6px; border-radius:8px; }
   #stats { background:var(--dark); color:#eee; margin:0 18px 18px; border-radius:14px; padding:12px 14px;
            display:grid; grid-template-columns:repeat(3,1fr); gap:8px; font-size:12px; }
   #stats b { display:block; font-size:18px; color:#fff; font-variant-numeric:tabular-nums; }
@@ -79,6 +81,13 @@
 <div id="pads"></div>
 <div id="bass"></div>
 <div id="hint"></div>
+<label id="netsel">測試網路：<select id="net">
+  <option value="">未標記</option><option value="wifi24">Wi-Fi 2.4G</option>
+  <option value="wifi5">Wi-Fi 5G</option><option value="cell">行動網路（4G/5G）</option>
+</select></label>
+<label id="netsel">傳輸方式：<select id="transport">
+  <option value="ws">WebSocket（TCP）</option><option value="rtc">WebRTC（UDP，不重傳）</option>
+</select> <span id="rtcst"></span></label>
 <div id="stats">
   <div>單向延遲<b id="lat">–</b></div>
   <div>p95 延遲<b id="p95">–</b></div>
@@ -198,7 +207,8 @@ function tap(pad) {
   unlockAudio();
   play(pad, 110, me ?? 1);
   flash(pad, me ?? 1);
-  if (!ws || ws.readyState !== 1) return;
+  const viaUdp = dc && dc.readyState === "open";
+  if (!viaUdp && (!ws || ws.readyState !== 1)) return;
   const b = new ArrayBuffer(16), v = new DataView(b);
   v.setUint8(0, 1);                 // type = HIT
   v.setUint8(1, 0);                 // player：伺服器會蓋成我們的編號
@@ -206,7 +216,7 @@ function tap(pad) {
   v.setUint32(4, ++mySeq, true);
   // 送出時間換成「伺服器時鐘」，伺服器才算得出上行延遲；還沒校時好就填 -1
   v.setFloat64(8, offset === null ? -1 : performance.now() + offset, true);
-  ws.send(b);
+  if (viaUdp) dc.send(b); else ws.send(b);
 }
 function onPadDown(e) {
   const el = e.target.closest(".pad"); if (!el) return;
@@ -284,6 +294,50 @@ function bumpChip(player) {
   el.classList.add("bump"); setTimeout(() => el.classList.remove("bump"), 80);
 }
 
+// 實驗 3：手機自己標記走哪種網路（瀏覽器量不到 Wi-Fi 是 2.4G 還是 5G），記在本機，重開也保留
+{
+  const sel = document.getElementById("net");
+  sel.value = localStorage.getItem("drumsync-net") || "";
+  sel.addEventListener("change", () => {
+    localStorage.setItem("drumsync-net", sel.value);
+    send(JSON.stringify({ type: "net", net: sel.value }));
+  });
+}
+
+// ---------- 實驗 1：WebRTC DataChannel（UDP、不排序、不重傳），SDP 借 WebSocket 交換 ----------
+let pc = null, dc = null;
+const rtcSel = document.getElementById("transport");
+function rtcStatus(t) { document.getElementById("rtcst").textContent = t; }
+function stopRTC() {
+  if (pc) { pc.close(); pc = null; dc = null; send(JSON.stringify({ type: "rtc-close" })); }
+  rtcStatus("");
+}
+async function startRTC() {
+  stopRTC();
+  if (!window.RTCPeerConnection) return rtcStatus("這個瀏覽器不支援 WebRTC");
+  rtcStatus("接通中…");
+  const p = pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+  dc = p.createDataChannel("hits", { ordered: false, maxRetransmits: 0 });
+  dc.binaryType = "arraybuffer";
+  dc.onmessage = (e) => onHit(e.data);
+  dc.onopen = () => rtcStatus("✅ UDP 已接通");
+  dc.onclose = () => { if (pc === p) rtcStatus("UDP 斷了，改回 TCP"); };
+  p.onconnectionstatechange = () => {
+    if (p.connectionState === "failed" && pc === p) { rtcStatus("❌ UDP 打不通（可能是 NAT），仍走 TCP"); pc = dc = null; }
+  };
+  await p.setLocalDescription(await p.createOffer());
+  // aiortc 不收零散的候選，等收集完（最多 3 秒）一次送
+  await new Promise(r => { if (p.iceGatheringState === "complete") r();
+    p.onicegatheringstatechange = () => p.iceGatheringState === "complete" && r(); setTimeout(r, 3000); });
+  if (pc !== p) return;
+  send(JSON.stringify({ type: "rtc-offer", sdp: p.localDescription.sdp }));
+}
+rtcSel.value = localStorage.getItem("drumsync-transport") || "ws";
+rtcSel.addEventListener("change", () => {
+  localStorage.setItem("drumsync-transport", rtcSel.value);
+  if (rtcSel.value === "rtc") startRTC(); else stopRTC();
+});
+
 // ---------- 連線 ----------
 let pingTimer, burstTimer, fails = 0;
 function send(s) { if (ws && ws.readyState === 1) ws.send(s); }
@@ -294,6 +348,8 @@ function connect() {
     ws.everOpen = true;
     setConn("已連線", "ok");
     send(JSON.stringify({ type: "inst", inst }));
+    send(JSON.stringify({ type: "net", net: document.getElementById("net").value }));
+    if (rtcSel.value === "rtc") startRTC();
     let n = 0;
     const ping = () => send(JSON.stringify({ type: "ping", t0: performance.now() }));
     // 剛連上時密集校時 5 次，之後每秒一次
@@ -304,6 +360,8 @@ function connect() {
     if (typeof e.data !== "string") return onHit(e.data);
     let m; try { m = JSON.parse(e.data); } catch { return; }
     if (m.type === "pong") onPong(m);
+    else if (m.type === "rtc-answer" && pc) pc.setRemoteDescription({ type: "answer", sdp: m.sdp }).catch(e => rtcStatus("❌ " + e.message));
+    else if (m.type === "rtc-error") { rtcStatus("❌ 電腦端：" + m.msg); pc && pc.close(); pc = dc = null; }
     else if (m.type === "hello") {
       $("mode").textContent = m.mode === "tunnel" ? "跨網路" : "區網";
       me = m.player ?? null;
@@ -313,6 +371,7 @@ function connect() {
   };
   ws.onclose = () => {
     clearInterval(pingTimer); clearInterval(burstTimer);
+    if (pc) { pc.close(); pc = dc = null; }
     fails = ws.everOpen ? 0 : fails + 1;
     // 跨網路模式一直連不上，多半是這個 Wi-Fi 的路由器擋了 trycloudflare.com 的網域，換行動網路就好
     setConn(PARAMS.get("ws") && fails >= 5 ? "連不到電腦：關掉 Wi-Fi 改用行動網路試試" : "斷線，重連中…", "bad");
