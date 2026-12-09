@@ -30,26 +30,47 @@
   .ripple { position:absolute; width:20px; height:20px; border-radius:50%; pointer-events:none;
             transform:translate(-50%,-50%) scale(1); opacity:.55; animation:rip .45s ease-out forwards; }
   @keyframes rip { to { transform:translate(-50%,-50%) scale(14); opacity:0; } }
+  /* 樂器切換 */
+  #instsw { display:flex; margin:8px 18px 0; background:#E6DDCB; border-radius:12px; padding:3px; }
+  #instsw button { flex:1; border:0; background:transparent; font-size:15px; font-weight:700; padding:8px 0;
+                   border-radius:9px; color:#6b5a45; font-family:inherit; }
+  #instsw button.sel { background:#fff; color:var(--me); box-shadow:0 1px 3px rgba(0,0,0,.12); }
+  /* 貝斯：5 條直的弦，由左到右低到高 */
+  #bass { flex:1; display:none; grid-template-columns:repeat(5,1fr); gap:8px; padding:12px 18px; touch-action:none; }
+  body.bass #pads { display:none; } body.bass #bass { display:grid; }
+  .pad.str { flex-direction:column; justify-content:flex-end; padding-bottom:16px; font-size:22px; min-height:260px;
+             border-color:#B8C6DC; background:linear-gradient(#fff,#F2F5FA); }
+  .pad.str::before { content:""; position:absolute; top:10px; bottom:58px; left:50%; transform:translateX(-50%);
+                     background:#8a8f99; border-radius:2px; }
+  .pad.str small { font-size:11px; font-weight:400; color:#777; }
+  .pad.str.on small { color:#fff; }
   #hint { text-align:center; font-size:12px; color:#777; margin:-4px 0 8px; }
   #stats { background:var(--dark); color:#eee; margin:0 18px 18px; border-radius:14px; padding:12px 14px;
            display:grid; grid-template-columns:repeat(3,1fr); gap:8px; font-size:12px; }
   #stats b { display:block; font-size:18px; color:#fff; font-variant-numeric:tabular-nums; }
   #start { position:fixed; inset:0; background:rgba(243,239,230,.97); display:flex; flex-direction:column;
            align-items:center; justify-content:center; gap:14px; z-index:9; }
-  #start button { font-size:22px; padding:16px 40px; border:0; border-radius:14px; background:var(--rust); color:#fff; }
+  #start button { font-size:22px; padding:16px 40px; border:0; border-radius:14px; background:var(--rust); color:#fff;
+                  width:220px; font-family:inherit; }
+  #start button.alt { background:#4A6CA0; }
+  #start h2 { margin:0 0 4px; font-size:18px; color:#555; font-weight:400; }
   #start p { margin:0; font-size:13px; color:#666; text-align:center; padding:0 30px; }
   #start p.err { color:var(--rust); }
 </style>
 </head>
 <body>
 <div id="start">
-  <button id="go">點我開始</button>
-  <p>瀏覽器規定要先點一下才能出聲音。<br>iPhone 請關掉靜音鍵。</p>
+  <h2>選一個樂器開始</h2>
+  <button id="go" data-inst="drums">🥁 打鼓</button>
+  <button id="go2" class="alt" data-inst="bass">🎸 彈貝斯</button>
+  <p>之後也可以隨時換。瀏覽器規定要先點一下才能出聲音。<br>iPhone 請關掉靜音鍵。</p>
 </div>
 <header><h1>DrumSync <small id="mode"></small></h1><span id="conn">未連線</span></header>
 <div id="players"></div>
+<div id="instsw"><button data-inst="drums">🥁 鼓</button><button data-inst="bass">🎸 貝斯</button></div>
 <div id="pads"></div>
-<div id="hint">點鼓也可以一起打：每個人一個顏色，大家都聽得到</div>
+<div id="bass"></div>
+<div id="hint"></div>
 <div id="stats">
   <div>單向延遲<b id="lat">–</b></div>
   <div>p95 延遲<b id="p95">–</b></div>
@@ -76,9 +97,16 @@ const PARAMS = new URLSearchParams(location.search);
 const WS_URL = PARAMS.get("ws") || `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
 const ON_PAGES = location.hostname.endsWith("github.io");
 
-// 和 protocol.py 的 PADS 同順序（照鼓組由左到右）
-const PADS = ["crash", "hihat", "hihat_pedal", "snare", "tom_hi", "kick", "tom_mid", "tom_low", "crash_r", "ride"];
-const NAMES = ["左 Crash", "Hi-hat", "左踏板", "小鼓", "高音 Tom", "大鼓", "低音 Tom", "落地鼓", "右 Crash", "Ride"];
+// 和 protocol.py 的 PADS 同順序：0~9 鼓（照鼓組由左到右），10~14 貝斯（由低到高 D E G A B）
+const BASS_NOTES = ["D", "E", "G", "A", "B"];
+const BASS0 = 10;
+const PADS = ["crash", "hihat", "hihat_pedal", "snare", "tom_hi", "kick", "tom_mid", "tom_low", "crash_r", "ride",
+              ...BASS_NOTES.map((n) => "bass_" + n.toLowerCase())];
+const NAMES = ["左 Crash", "Hi-hat", "左踏板", "小鼓", "高音 Tom", "大鼓", "低音 Tom", "落地鼓", "右 Crash", "Ride",
+               ...BASS_NOTES];
+const INST_NAME = { drums: "鼓", bass: "貝斯" };
+const HINT = { drums: "點鼓一起打：每個人一個顏色，大家都聽得到",
+               bass: "點弦彈貝斯：左邊低、右邊高，大家都聽得到" };
 // 和 protocol.py 的 PLAYER_COLORS 同順序：0 = 電腦鍵盤，1 起 = 手機
 const COLORS = ["#A0471B", "#2A7F8F", "#5D7A52", "#7A4E8C", "#3A62A8", "#C2577A", "#8C7A1E", "#4F5B66"];
 const color = (p) => COLORS[p % COLORS.length];
@@ -87,6 +115,21 @@ const pname = (p) => (p === 0 ? "電腦" : "P" + p);
 const LAYOUT = [0, 8, 1, 9, 4, 6, 3, 7, 2, 5];
 document.getElementById("pads").innerHTML =
   LAYOUT.map((i) => `<div class="pad" id="pad${i}" data-pad="${i}">${NAMES[i]}<span class="who"></span></div>`).join("");
+document.getElementById("bass").innerHTML = BASS_NOTES.map((n, k) =>
+  `<div class="pad str" id="pad${BASS0 + k}" data-pad="${BASS0 + k}">${n}<small>${k === 0 ? "低" : k === 4 ? "高" : ""}&nbsp;</small><span class="who"></span></div>`).join("");
+// ---------- 樂器：進來時選，之後隨時可換（記在這支手機上） ----------
+let inst = localStorage.getItem("drumsync.inst") === "bass" ? "bass" : "drums";
+function setInst(v) {
+  inst = v === "bass" ? "bass" : "drums";
+  localStorage.setItem("drumsync.inst", inst);
+  document.body.classList.toggle("bass", inst === "bass");
+  document.querySelectorAll("#instsw button").forEach((b) => b.classList.toggle("sel", b.dataset.inst === inst));
+  $("hint").textContent = HINT[inst];
+  send(JSON.stringify({ type: "inst", inst }));   // 告訴電腦和其他人我現在彈什麼
+}
+document.getElementById("instsw").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (b) setInst(b.dataset.inst);
+});
 let ctx, buffers = [], ws;
 let me = null;               // 自己是幾號玩家（伺服器在 hello 裡告訴我們）
 let roster = [];             // [{id, name, mode}]
@@ -157,13 +200,15 @@ function tap(pad) {
   v.setFloat64(8, offset === null ? -1 : performance.now() + offset, true);
   ws.send(b);
 }
-document.getElementById("pads").addEventListener("pointerdown", (e) => {
+function onPadDown(e) {
   const el = e.target.closest(".pad"); if (!el) return;
   e.preventDefault();
   tap(+el.dataset.pad);
   const r = el.getBoundingClientRect();
   ripple(el, e.clientX - r.left, e.clientY - r.top, color(me ?? 1));
-});
+}
+document.getElementById("pads").addEventListener("pointerdown", onPadDown);
+document.getElementById("bass").addEventListener("pointerdown", onPadDown);
 
 // ---------- 聲音 ----------
 function play(pad, vel, player) {
@@ -212,7 +257,8 @@ function ripple(el, x, y, c) {
 function renderPlayers() {
   $("players").innerHTML = roster.map((p) =>
     `<span class="chip${p.id === me ? " me" : ""}" id="chip${p.id}" style="background:${color(p.id)}">` +
-    `${p.id === me ? "你 " : ""}${pname(p.id)}${p.mode === "tunnel" ? "·遠端" : ""} <b>${hitsBy[p.id] || 0}</b></span>`
+    `${p.id === me ? "你 " : ""}${pname(p.id)}${INST_NAME[p.inst] ? " " + INST_NAME[p.inst] : ""}` +
+    `${p.mode === "tunnel" ? "·遠端" : ""} <b>${hitsBy[p.id] || 0}</b></span>`
   ).join("");
 }
 function bumpChip(player) {
@@ -230,6 +276,7 @@ function connect() {
   ws.onopen = () => {
     ws.everOpen = true;
     setConn("已連線", "ok");
+    send(JSON.stringify({ type: "inst", inst }));
     let n = 0;
     const ping = () => send(JSON.stringify({ type: "ping", t0: performance.now() }));
     // 剛連上時密集校時 5 次，之後每秒一次
@@ -265,9 +312,13 @@ if (ON_PAGES && !PARAMS.get("ws")) {
     "<p>請用電腦畫面上的 QR code 打開這個網頁。<br>（電腦要用 --tunnel 啟動）</p>";
 }
 
-if ($("go")) $("go").onclick = async () => {
-  const btn = $("go");
-  btn.disabled = true; btn.textContent = "載入鼓聲中…";
+const startBtns = [$("go"), $("go2")].filter(Boolean);
+startBtns.forEach((b) => b.onclick = () => start(b));
+async function start(btn) {
+  const label = btn.textContent;
+  setInst(btn.dataset.inst);
+  startBtns.forEach((b) => (b.disabled = true));
+  btn.textContent = "載入聲音中…";
   try {
     ctx = ctx || new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
     await ctx.resume();
@@ -280,14 +331,15 @@ if ($("go")) $("go").onclick = async () => {
     }));
   } catch (err) {
     // 以前這裡失敗會整個卡住沒反應；現在顯示原因，可以再按一次
-    btn.disabled = false; btn.textContent = "再試一次";
+    startBtns.forEach((b) => (b.disabled = false)); btn.textContent = label;
     const p = document.querySelector("#start p");
-    p.className = "err"; p.textContent = "鼓聲載入失敗：" + (err && err.message || err) + "。檢查網路後再按一次。";
+    p.className = "err"; p.textContent = "聲音載入失敗：" + (err && err.message || err) + "。檢查網路後再按一次。";
     return;
   }
   $("start").remove();
   connect();
-};
+}
+setInst(inst);
 </script>
 </body>
 </html>
