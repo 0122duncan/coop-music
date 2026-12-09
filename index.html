@@ -59,12 +59,12 @@
 <div id="rotate"><div class="ph"></div>請把手機轉成橫向<small style="color:#777;font-size:13px">（記得關掉螢幕方向鎖定）</small></div>
 <div id="start">
   <h2>選樂器，再按開始</h2>
-  <div class="tabs"><button data-inst="drums">🥁 鼓</button><button data-inst="bass">🎸 貝斯</button></div>
+  <div class="tabs"><button data-inst="drums">🥁 鼓</button><button data-inst="bass">🎸 貝斯</button><button data-inst="vocal">🎤 人聲</button></div>
   <button id="go">開始</button>
-  <p>音符落到線上時點那一軌。進來後上方也能隨時換樂器。<br>瀏覽器規定要先點一下才能出聲音，iPhone 請關掉靜音鍵。</p>
+  <p>音符落到線上時點那一軌；人聲是跟著旋律線唱，會用麥克風抓音高。進來後上方也能隨時換樂器。<br>瀏覽器規定要先點一下才能出聲音，iPhone 請關掉靜音鍵。</p>
 </div>
 <div id="bar">
-  <div id="instsw" class="tabs"><button data-inst="drums">🥁 鼓</button><button data-inst="bass">🎸 貝斯</button></div>
+  <div id="instsw" class="tabs"><button data-inst="drums">🥁 鼓</button><button data-inst="bass">🎸 貝斯</button><button data-inst="vocal">🎤 人聲</button></div>
   <div id="score">Perfect <b id="sp">0</b>　Good <b id="sg">0</b>　Miss <b id="sm">0</b>　分數 <b id="ss">0</b></div>
   <span id="ping">延遲 – ms</span><span id="conn" title="未連線"></span>
   <button id="gear" aria-label="設定">⚙️</button>
@@ -110,7 +110,7 @@ const $ = (id) => document.getElementById(id);
 const BASS0 = 10;
 const PADS = ["crash", "hihat", "hihat_pedal", "snare", "tom_hi", "kick", "tom_mid", "tom_low", "crash_r", "ride",
               "bass_d", "bass_e", "bass_g", "bass_a", "bass_b"];
-const INST_NAME = { drums: "鼓", bass: "貝斯" };
+const INST_NAME = { drums: "鼓", bass: "貝斯", vocal: "人聲" };
 // 和 protocol.py 的 PLAYER_COLORS 同順序：0 = 電腦鍵盤，1 起 = 手機
 const COLORS = ["#A0471B", "#2A7F8F", "#5D7A52", "#7A4E8C", "#3A62A8", "#C2577A", "#8C7A1E", "#4F5B66"];
 const color = (p) => COLORS[p % COLORS.length];
@@ -118,16 +118,20 @@ const pname = (p) => (p === 0 ? "電腦" : "P" + p);
 
 // ---------- 譜面（電腦在連上時給）：鼓取音符最多的前五個鼓件，貝斯 5 條弦 ----------
 // 軌道不標名字、同一個顏色，只靠位置分辨；只畫自己樂器的音符
-const DEFAULT_CHART = { drums: { lanes: [1, 3, 5], notes: [] }, bass: { lanes: [10, 11, 12, 13, 14], notes: [] } };
+const DEFAULT_CHART = { drums: { lanes: [1, 3, 5], notes: [] }, bass: { lanes: [10, 11, 12, 13, 14], notes: [] },
+                       vocal: { lanes: [], notes: [] } };   // 人聲音符是 [開始秒, 長度, MIDI 音高]
 let chart = DEFAULT_CHART;
 let songStart = null;            // 歌曲 0 秒 = 伺服器時鐘幾 ms（電腦按空白鍵時給）
-let judged = { drums: [], bass: [] };
+let judged = { drums: [], bass: [], vocal: [] };
+let vacc = [];                   // 人聲每個音：[唱準的格數, 總格數]
 const PERFECT = 0.05, GOOD = 0.10, MISS = 0.15;   // 和電腦端同一套判定窗（秒）
 let score = { Perfect: 0, Good: 0, Miss: 0 }, combo = 0;
 let judgeText = "", judgeUntil = 0;
 
 function resetRound() {
-  judged = { drums: chart.drums.notes.map(() => null), bass: chart.bass.notes.map(() => null) };
+  judged = { drums: chart.drums.notes.map(() => null), bass: chart.bass.notes.map(() => null),
+             vocal: chart.vocal.notes.map(() => null) };
+  vacc = chart.vocal.notes.map(() => [0, 0]); pitchTrail = [];
   score = { Perfect: 0, Good: 0, Miss: 0 }; combo = 0; judgeText = "";
   renderScore();
 }
@@ -163,9 +167,11 @@ function judgeTap(lane) {
 }
 
 // ---------- 樂器：進來時選，之後隨時可換（記在這支手機上） ----------
-let inst = localStorage.getItem("drumsync.inst") === "bass" ? "bass" : "drums";
+const pickInst = (v) => (v === "bass" || v === "vocal" ? v : "drums");
+let inst = pickInst(localStorage.getItem("drumsync.inst"));
 function setInst(v) {
-  inst = v === "bass" ? "bass" : "drums";
+  inst = pickInst(v);
+  if (inst === "vocal" && ctx) startMic();
   localStorage.setItem("drumsync.inst", inst);
   // 中途換樂器：新樂器已經過去的音符不算 Miss
   const t = songTime();
@@ -233,6 +239,7 @@ function onHit(buf) {
 let mySeq = 0;
 const laneFlash = [];
 function tap(lane) {
+  if (inst === "vocal") return startMic();
   const lanes = chart[inst].lanes;
   if (lane < 0 || lane >= lanes.length) return;
   const pad = lanes[lane];
@@ -263,6 +270,7 @@ const keysFor = (n) => KEYSETS[n] || ["S", "D", "F", "J", "K", "L"].slice(0, n);
 document.addEventListener("keydown", (e) => {
   if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.code === "Space" ? "Space" : (e.key || "").toUpperCase();
+  if (inst === "vocal") return;
   const lane = keysFor(chart[inst].lanes.length).indexOf(k);
   if (lane >= 0) { e.preventDefault(); tap(lane); }
 });
@@ -284,6 +292,7 @@ function draw() {
   const hitY = H * 0.82, speed = hitY / LOOK_AHEAD;
   const now = performance.now(), t = songTime();
   g2.clearRect(0, 0, W, H);
+  if (inst === "vocal") { drawVocal(W, H, dpr, now, t); return drawJudge(W, H, dpr, now); }
   for (let k = 0; k < n; k++) {
     g2.fillStyle = k % 2 ? "#FBF8F2" : "#F6F1E7";
     g2.fillRect(k * lw, 0, lw, H);
@@ -327,6 +336,9 @@ function draw() {
     g2.fillStyle = "#8a7a66"; g2.font = `${16 * dpr}px sans-serif`; g2.textAlign = "center";
     g2.fillText(offset === null ? "連線中…" : "等電腦按空白鍵開始歌曲（現在可以先點點看）", W / 2, H * 0.4);
   }
+  drawJudge(W, H, dpr, now);
+}
+function drawJudge(W, H, dpr, now) {
   if (now < judgeUntil && judgeText) {
     g2.globalAlpha = Math.min(1, (judgeUntil - now) / 200);
     g2.fillStyle = judgeText === "Miss" ? "#777" : LANE_COLOR;
@@ -334,6 +346,139 @@ function draw() {
     g2.fillText(judgeText + (combo > 1 ? `  ${combo}` : ""), W / 2, H * 0.3);
     g2.globalAlpha = 1;
   }
+}
+
+
+// ---------- 人聲：卡拉 OK 式，只比音高 ----------
+// 麥克風 → AnalyserNode → 每一格畫面用 MPM（正規化自相關）抓基頻。
+// 判定只看音名、不看八度（男生女生都能唱），差 1 個半音以內算唱準；
+// 一個音唱完時看「唱準的比例」：≥60% Perfect、≥30% Good、其他 Miss。
+const VOICE_COLOR = "#2A7F8F";
+let mic = null, micBuf = null, micState = "";   // "", "asking", "on", "denied", "insecure"
+let pitchTrail = [];                             // [{t: 歌曲秒（或 performance 秒）, m: MIDI}]
+async function startMic() {
+  if (mic || micState === "asking") return;
+  if (!navigator.mediaDevices?.getUserMedia) { micState = "insecure"; return; }
+  micState = "asking";
+  try {
+    ctx = ctx || new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
+    ctx.resume().catch(() => {});
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: {
+      echoCancellation: true, noiseSuppression: false, autoGainControl: false } });
+    const an = ctx.createAnalyser(); an.fftSize = 2048;
+    ctx.createMediaStreamSource(stream).connect(an);   // 不接到喇叭，只拿來分析
+    mic = an; micBuf = new Float32Array(an.fftSize); micState = "on";
+  } catch (e) { micState = "denied"; }
+}
+function detectPitch() {
+  if (!mic) return null;
+  mic.getFloatTimeDomainData(micBuf);
+  const x = micBuf, N = x.length, sr = ctx.sampleRate;
+  let rms = 0; for (let i = 0; i < N; i++) rms += x[i] * x[i];
+  if (Math.sqrt(rms / N) < 0.012) return null;            // 太小聲＝沒在唱
+  const minLag = Math.floor(sr / 1000), maxLag = Math.min(Math.floor(sr / 75), N >> 1);
+  const W = N - maxLag, nsdf = new Float32Array(maxLag + 1);
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let ac = 0, m = 0;
+    for (let i = 0; i < W; i++) { const a = x[i], b = x[i + lag]; ac += a * b; m += a * a + b * b; }
+    nsdf[lag] = m > 0 ? (2 * ac) / m : 0;
+  }
+  // MPM：先找最大的峰，再取第一個超過最大值 90% 的峰
+  let maxV = 0; for (let l = minLag; l <= maxLag; l++) if (nsdf[l] > maxV) maxV = nsdf[l];
+  if (maxV < 0.6) return null;                             // 不夠週期性（雜音、子音）
+  let lag = -1;
+  for (let l = minLag + 1; l < maxLag; l++) {
+    if (nsdf[l] >= 0.9 * maxV && nsdf[l] >= nsdf[l - 1] && nsdf[l] >= nsdf[l + 1]) { lag = l; break; }
+  }
+  if (lag < 0) return null;
+  const a = nsdf[lag - 1], b = nsdf[lag], c = nsdf[lag + 1], den = a - 2 * b + c;
+  const L = den ? lag + 0.5 * (a - c) / den : lag;          // 拋物線內插，抓到半音以下
+  return 69 + 12 * Math.log2(sr / L / 440);
+}
+const fold = (d) => ((d % 12) + 18) % 12 - 6;               // 音高差折到 -6~+6 半音（不管八度）
+function vocalJudge(t, sung) {
+  const notes = chart.vocal.notes, j = judged.vocal;
+  for (let i = 0; i < notes.length; i++) {
+    const [s, d, m] = notes[i];
+    if (s > t) break;
+    if (j[i] !== null) continue;
+    if (t <= s + d) {
+      vacc[i][1]++;
+      if (sung !== null && Math.abs(fold(sung - m)) <= 1) vacc[i][0]++;
+    } else if (t > s + d + 0.05) {
+      if (!vacc[i][1]) { j[i] = "skip"; continue; }     // 這個音一格都沒看到（中途加入、畫面被切走）
+      const r = vacc[i][0] / vacc[i][1];
+      j[i] = r >= 0.6 ? "Perfect" : r >= 0.3 ? "Good" : "Miss";
+      mark(j[i]);
+    }
+  }
+}
+function drawVocal(W, H, dpr, now, t) {
+  const sung = detectPitch();
+  const notes = chart.vocal.notes, j = judged.vocal;
+  const nowX = W * 0.25, pps = W / 4.5;                     // 看得到前 1 秒、後 3.5 秒
+  // 音高範圍：整首歌旋律的最低～最高，上下留一點
+  let lo = 60, hi = 72;
+  if (notes.length) { lo = Math.min(...notes.map(n => n[2])) - 2; hi = Math.max(...notes.map(n => n[2])) + 2; }
+  if (hi - lo < 12) { const c = (hi + lo) / 2; lo = c - 6; hi = c + 6; }
+  const top = H * 0.08, bot = H * 0.92, yOf = (m) => bot - (m - lo) / (hi - lo) * (bot - top);
+  const rowH = (bot - top) / (hi - lo);
+  g2.fillStyle = "#FBF8F2"; g2.fillRect(0, 0, W, H);
+  for (let m = Math.ceil(lo); m <= hi; m++) {                // 半音格線，C 和 G 深一點
+    g2.fillStyle = m % 12 === 0 ? "#E3D3B8" : "#F1E8D8";
+    g2.fillRect(0, yOf(m), W, Math.max(1, dpr * (m % 12 === 0 ? 1.5 : 1)));
+  }
+  g2.fillStyle = LANE_COLOR; g2.globalAlpha = 0.5; g2.fillRect(nowX - 1.5 * dpr, 0, 3 * dpr, H); g2.globalAlpha = 1;
+  if (t === null) {
+    pitchTrail.push({ t: now / 1000, m: sung }); pitchTrail = pitchTrail.filter(p => now / 1000 - p.t < 1);
+    drawTrail(pitchTrail, now / 1000, nowX, pps, yOf, null, dpr);
+    g2.fillStyle = "#8a7a66"; g2.font = `${16 * dpr}px sans-serif`; g2.textAlign = "center";
+    g2.fillText(micMsg() || (offset === null ? "連線中…" : "等電腦按空白鍵開始歌曲（現在可以先試唱）"), W / 2, H * 0.4);
+    return;
+  }
+  vocalJudge(t, sung);
+  // 目前／下一個音：用來決定唱的音要畫在哪個八度
+  let ref = null;
+  for (let i = 0; i < notes.length; i++) if (notes[i][0] + notes[i][1] >= t - 0.3) { ref = notes[i][2]; break; }
+  for (let i = 0; i < notes.length; i++) {
+    const [s, d, m] = notes[i];
+    const x0 = nowX + (s - t) * pps, x1 = nowX + (s + d - t) * pps;
+    if (x1 < 0) continue; if (x0 > W) break;
+    const y = yOf(m), h = Math.max(8 * dpr, rowH * 0.7);
+    g2.fillStyle = j[i] === "Miss" || j[i] === "skip" ? "#BDB3A6" : j[i] ? LANE_COLOR : "rgba(160,71,27,0.35)";
+    g2.beginPath(); g2.roundRect ? g2.roundRect(x0, y - h / 2, Math.max(x1 - x0, h), h, h / 2) : g2.rect(x0, y - h / 2, x1 - x0, h);
+    g2.fill();
+  }
+  pitchTrail.push({ t, m: sung }); pitchTrail = pitchTrail.filter(p => t - p.t < 1.1 && p.t <= t);
+  drawTrail(pitchTrail, t, nowX, pps, yOf, ref, dpr);
+  if (t < 0) {
+    g2.fillStyle = LANE_COLOR; g2.font = `700 ${80 * dpr}px Georgia, serif`; g2.textAlign = "center";
+    g2.fillText(String(Math.floor(-t) + 1), W / 2, H * 0.45);
+  }
+  const msg = micMsg();
+  if (msg) { g2.fillStyle = "#8a7a66"; g2.font = `${15 * dpr}px sans-serif`; g2.textAlign = "center"; g2.fillText(msg, W / 2, H * 0.6); }
+  else if (!notes.length) { g2.fillStyle = "#8a7a66"; g2.font = `${15 * dpr}px sans-serif`; g2.textAlign = "center";
+    g2.fillText("這首歌還沒有人聲旋律", W / 2, H * 0.6); }
+}
+// 自己唱的音高：畫成一條線（八度移到最接近目前旋律的那一個）
+function drawTrail(trail, t, nowX, pps, yOf, ref, dpr) {
+  g2.strokeStyle = VOICE_COLOR; g2.lineWidth = 4 * dpr; g2.lineCap = "round"; g2.lineJoin = "round";
+  g2.beginPath(); let pen = false, last = null;
+  for (const p of trail) {
+    if (p.m === null) { pen = false; continue; }
+    const m = ref === null ? p.m : ref + fold(p.m - ref);
+    const x = nowX + (p.t - t) * pps, y = yOf(m);
+    pen ? g2.lineTo(x, y) : g2.moveTo(x, y); pen = true; last = y;
+  }
+  g2.stroke();
+  const cur = trail[trail.length - 1];
+  if (cur && cur.m !== null && last !== null) {
+    g2.fillStyle = VOICE_COLOR; g2.beginPath(); g2.arc(nowX, last, 7 * dpr, 0, 7); g2.fill();
+  }
+}
+function micMsg() {
+  return { insecure: "這個網址不能用麥克風，請用 GitHub Pages 的 https 網址", denied: "沒有麥克風權限：請在瀏覽器設定允許麥克風後重新整理",
+           asking: "請允許使用麥克風", "": mic ? "" : "點一下畫面開麥克風" }[micState] || "";
 }
 
 // ---------- 聲音 ----------
@@ -438,7 +583,8 @@ function connect() {
     let m; try { m = JSON.parse(e.data); } catch { return; }
     if (m.type === "pong") onPong(m);
     else if (m.type === "chart") {
-      chart = { drums: m.drums || DEFAULT_CHART.drums, bass: m.bass || DEFAULT_CHART.bass };
+      chart = { drums: m.drums || DEFAULT_CHART.drums, bass: m.bass || DEFAULT_CHART.bass,
+                vocal: { lanes: [], notes: (m.vocal && m.vocal.notes) || [] } };
       if (!chart.drums.lanes.length) chart.drums = DEFAULT_CHART.drums;
       resetRound();
     } else if (m.type === "song") {
@@ -471,6 +617,7 @@ if (ON_PAGES && !PARAMS.get("ws")) {
 
 $("go").onclick = () => start($("go"));
 async function start(btn) {
+  if (inst === "vocal") startMic();   // 要在使用者點擊的當下要麥克風權限
   const label = btn.textContent;
   btn.disabled = true;
   btn.textContent = "載入聲音中…";
@@ -496,6 +643,7 @@ async function start(btn) {
     return;
   }
   $("start").remove();
+  if (inst === "vocal") startMic();
   resize();
   connect();
 }
