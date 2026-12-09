@@ -257,6 +257,16 @@ cv.addEventListener("pointerdown", (e) => {
   tap(Math.floor((e.clientX - r.left) / (r.width / chart[inst].lanes.length)));
 });
 
+// ---------- 鍵盤也能玩（音遊常見的 D F J K 排法），軌道下方標按鍵 ----------
+const KEYSETS = { 1: ["J"], 2: ["F", "J"], 3: ["F", "Space", "J"], 4: ["D", "F", "J", "K"], 5: ["D", "F", "Space", "J", "K"] };
+const keysFor = (n) => KEYSETS[n] || ["S", "D", "F", "J", "K", "L"].slice(0, n);
+document.addEventListener("keydown", (e) => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.code === "Space" ? "Space" : (e.key || "").toUpperCase();
+  const lane = keysFor(chart[inst].lanes.length).indexOf(k);
+  if (lane >= 0) { e.preventDefault(); tap(lane); }
+});
+
 // ---------- 下落式畫面 ----------
 const LANE_COLOR = "#A0471B";      // 所有軌同一個顏色
 const LOOK_AHEAD = 1.4;            // 音符提早幾秒從最上面出現
@@ -290,6 +300,12 @@ function draw() {
                                 : g2.rect(k * lw + lw * 0.12, hitY - 14 * dpr, lw * 0.76, 28 * dpr);
     g2.stroke();
   }
+  // 按鍵名稱（打擊線下方）
+  const keys = keysFor(n);
+  g2.fillStyle = LANE_COLOR; g2.textAlign = "center"; g2.textBaseline = "middle";
+  g2.font = `700 ${16 * dpr}px -apple-system, "Microsoft JhengHei", sans-serif`;
+  for (let k = 0; k < n; k++) g2.fillText(keys[k], k * lw + lw / 2, (hitY + H) / 2 + 4 * dpr);
+  g2.textBaseline = "alphabetic";
   if (t !== null) {
     const notes = chart[inst].notes, j = judged[inst];
     g2.fillStyle = LANE_COLOR;
