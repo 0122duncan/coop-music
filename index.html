@@ -213,7 +213,7 @@ function onPadDown(e) {
   e.preventDefault();
   tap(+el.dataset.pad);
   const r = el.getBoundingClientRect();
-  ripple(el, e.clientX - r.left, e.clientY - r.top, color(me ?? 1));
+  if (!muted.has(me ?? 1)) ripple(el, e.clientX - r.left, e.clientY - r.top, color(me ?? 1));
 }
 document.getElementById("pads").addEventListener("pointerdown", onPadDown);
 document.getElementById("bass").addEventListener("pointerdown", onPadDown);
@@ -244,6 +244,7 @@ document.addEventListener("touchend", unlockAudio, { passive: true });
 // ---------- 效果 ----------
 const flashTimers = {};
 function flash(pad, player) {
+  if (muted.has(player)) return;   // 靜音的人：顏色特效也不出現
   const el = $("pad" + pad), c = color(player);
   el.classList.add("on");
   el.style.background = c; el.style.borderColor = c;
