@@ -83,6 +83,15 @@
       <option value="ws">WebSocket（TCP）</option><option value="rtc">WebRTC（UDP，不重傳）</option>
     </select> <span id="rtcst"></span></label>
   </div>
+  <div class="row">
+    <span>難度：<b id="lvl">中等</b>（電腦按 3 切換）</span>
+  </div>
+  <div class="row">
+    <label>流速 <b id="spdv">1.0x</b> <input id="spd" type="range" min="0.5" max="3" step="0.1" value="1"></label>
+    <label>判定偏移 <b id="offv">+0 ms</b> <input id="joff" type="range" min="-200" max="200" step="5" value="0"></label>
+    <button id="setreset" type="button">恢復預設</button>
+  </div>
+  <p style="font-size:12px;color:#777">流速越大音符掉越快、間隔越開。判定偏移：常常被判太晚就往 + 調。</p>
   <div id="stats">
     <div>單向延遲<b id="lat">–</b></div>
     <div>p95 延遲<b id="p95">–</b></div>
@@ -163,7 +172,7 @@ function mark(r) {
   renderScore();
 }
 function judgeTap(lane) {
-  const t = songTime(); if (t === null) return;
+  const t = judgeNow(); if (t === null) return;
   const notes = chart[inst].notes, j = judged[inst];
   let best = -1;
   for (let i = 0; i < notes.length; i++) {
@@ -288,7 +297,10 @@ document.addEventListener("keydown", (e) => {
 
 // ---------- 下落式畫面 ----------
 const LANE_COLOR = "#A0471B";      // 所有軌同一個顏色
-const LOOK_AHEAD = 1.4;            // 音符提早幾秒從最上面出現
+const LOOK_AHEAD = 1.4;            // 流速 1.0x 時，音符提早幾秒從最上面出現
+let speedMul = +(localStorage.getItem("drumsync-speed") || 1);         // 流速倍率
+let judgeOff = +(localStorage.getItem("drumsync-judgeoff") || 0) / 1000; // 判定偏移（秒）
+function judgeNow() { const t = songTime(); return t === null ? null : t - judgeOff; }
 function resize() {
   const dpr = window.devicePixelRatio || 1;
   cv.width = Math.round(cv.clientWidth * dpr); cv.height = Math.round(cv.clientHeight * dpr);
@@ -300,7 +312,7 @@ function draw() {
   if (!W || !H) return resize();
   const dpr = window.devicePixelRatio || 1;
   const lanes = chart[inst].lanes, n = lanes.length, lw = W / n;
-  const hitY = H * 0.82, speed = hitY / LOOK_AHEAD;
+  const hitY = H * 0.82, speed = hitY * speedMul / LOOK_AHEAD;
   const now = performance.now(), t = songTime();
   g2.clearRect(0, 0, W, H);
   if (inst === "vocal") { drawVocal(W, H, dpr, now, t); return drawJudge(W, H, dpr, now); }
@@ -331,7 +343,7 @@ function draw() {
     g2.fillStyle = LANE_COLOR;
     for (let i = 0; i < notes.length; i++) {
       const [nt, lane] = notes[i];
-      if (j[i] === null && t - nt > MISS) { j[i] = "Miss"; mark("Miss"); continue; }
+      if (j[i] === null && t - judgeOff - nt > MISS) { j[i] = "Miss"; mark("Miss"); continue; }
       if (j[i] !== null) continue;
       const y = hitY - (nt - t) * speed;
       if (y < -20 * dpr) break;
@@ -529,6 +541,17 @@ $("players").addEventListener("click", (e) => {
   muted.has(id) ? muted.delete(id) : muted.add(id);
   renderPlayers();
 });
+// 流速、判定偏移（記在這支手機上）
+{
+  const spd = $("spd"), off = $("joff");
+  const show = () => { $("spdv").textContent = speedMul.toFixed(1) + "x";
+    $("offv").textContent = (judgeOff >= 0 ? "+" : "") + Math.round(judgeOff * 1000) + " ms"; };
+  spd.value = speedMul; off.value = Math.round(judgeOff * 1000); show();
+  spd.addEventListener("input", () => { speedMul = +spd.value; localStorage.setItem("drumsync-speed", speedMul); show(); });
+  off.addEventListener("input", () => { judgeOff = +off.value / 1000; localStorage.setItem("drumsync-judgeoff", off.value); show(); });
+  $("setreset").addEventListener("click", () => { speedMul = 1; judgeOff = 0; spd.value = 1; off.value = 0;
+    localStorage.removeItem("drumsync-speed"); localStorage.removeItem("drumsync-judgeoff"); show(); });
+}
 // 實驗 3：手機自己標記走哪種網路
 {
   const sel = $("net");
@@ -601,7 +624,11 @@ async function connect() {
       chart = { drums: m.drums || DEFAULT_CHART.drums, bass: m.bass || DEFAULT_CHART.bass,
                 vocal: { lanes: [], notes: (m.vocal && m.vocal.notes) || [] } };
       if (!chart.drums.lanes.length) chart.drums = DEFAULT_CHART.drums;
+      if (m.level_name) $("lvl").textContent = m.level_name;
       resetRound();
+      // 歌曲中途換難度：已經過去的音符不算 Miss
+      const t = songTime();
+      if (t !== null) for (const k of ["drums", "bass"]) chart[k].notes.forEach((n, i) => { if (n[0] < t) judged[k][i] = "skip"; });
     } else if (m.type === "song") {
       if (m.start !== songStart) { songStart = m.start; resetRound(); }
     }
