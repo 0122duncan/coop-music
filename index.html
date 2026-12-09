@@ -102,8 +102,19 @@ document.addEventListener("touchmove", e => e.preventDefault(), { passive: false
 // 區網：網頁就是電腦的伺服器給的，直接連同一台（ws://）。
 // 跨網路：網頁放在 GitHub Pages（https），QR code 會把電腦的 Cloudflare Tunnel 位址帶進 ?ws=wss://...
 const PARAMS = new URLSearchParams(location.search);
-const WS_URL = PARAMS.get("ws") || `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
 const ON_PAGES = location.hostname.endsWith("github.io");
+// 固定網址：直接開 GitHub Pages、沒帶 ?ws= 時，去讀電腦啟動時推上來的 config.json
+const FROM_CONFIG = ON_PAGES && !PARAMS.get("ws");
+let WS_URL = PARAMS.get("ws") || `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+async function loadConfig() {
+  if (!FROM_CONFIG) return true;
+  try {
+    const r = await fetch(`config.json?t=${Date.now()}`, { cache: "no-store" });   // 加時間避開 CDN 快取
+    const c = await r.json();
+    if (c.ws) { WS_URL = c.ws; return true; }
+  } catch {}
+  return false;
+}
 const $ = (id) => document.getElementById(id);
 
 // 和 protocol.py 的 PADS 同順序：0~9 鼓，10~14 貝斯
@@ -565,7 +576,11 @@ rtcSel.addEventListener("change", () => {
 // ---------- 連線 ----------
 let pingTimer, burstTimer, fails = 0;
 function send(s) { if (ws && ws.readyState === 1) ws.send(s); }
-function connect() {
+async function connect() {
+  if (FROM_CONFIG && !(await loadConfig())) {
+    setConn("找不到電腦位址：等電腦開好遊戲（約 1 分鐘）", "bad");
+    return setTimeout(connect, 5000);
+  }
   ws = new WebSocket(WS_URL);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
@@ -604,7 +619,9 @@ function connect() {
     clearInterval(pingTimer); clearInterval(burstTimer);
     if (pc) { pc.close(); pc = dc = null; }
     fails = ws.everOpen ? 0 : fails + 1;
-    setConn(PARAMS.get("ws") && fails >= 5 ? "連不到電腦：關掉 Wi-Fi 改用行動網路試試" : "斷線，重連中…", "bad");
+    const stuck = fails >= 5 && (PARAMS.get("ws") || FROM_CONFIG);
+    setConn(!stuck ? "斷線，重連中…" : FROM_CONFIG ? "連不到電腦：電腦剛重開的話等 1 分鐘，網頁會自己換到新位址"
+                                    : "連不到電腦：關掉 Wi-Fi 改用行動網路試試", "bad");
     setTimeout(connect, Math.min(5000, 1000 * (1 + fails)));
   };
 }
