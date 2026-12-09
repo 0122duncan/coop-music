@@ -271,7 +271,7 @@ function renderPlayers() {
     `${p.mode === "tunnel" ? "·遠端" : ""} <b>${hitsBy[p.id] || 0}</b></span>`
   ).join("");
 }
-$("players").addEventListener("click", (e) => {
+document.getElementById("players").addEventListener("click", (e) => {
   const el = e.target.closest(".chip"); if (!el) return;
   const id = +el.dataset.id;
   muted.has(id) ? muted.delete(id) : muted.add(id);
