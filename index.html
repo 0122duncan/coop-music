@@ -31,10 +31,15 @@
             transform:translate(-50%,-50%) scale(1); opacity:.55; animation:rip .45s ease-out forwards; }
   @keyframes rip { to { transform:translate(-50%,-50%) scale(14); opacity:0; } }
   /* 樂器切換 */
-  #instsw { display:flex; margin:8px 18px 0; background:#E6DDCB; border-radius:12px; padding:3px; }
-  #instsw button { flex:1; border:0; background:transparent; font-size:15px; font-weight:700; padding:8px 0;
-                   border-radius:9px; color:#6b5a45; font-family:inherit; }
-  #instsw button.sel { background:#fff; color:var(--me); box-shadow:0 1px 3px rgba(0,0,0,.12); }
+  /* 樂器分頁：同一頁切換，網址不變 */
+  .tabs { display:flex; margin:8px 18px 0; border-bottom:2px solid var(--line); }
+  .tabs button { flex:1; border:0; background:transparent; font-size:16px; font-weight:700; padding:10px 0 8px;
+                 color:#8a7a66; font-family:inherit; border-bottom:3px solid transparent; margin-bottom:-2px; }
+  .tabs button.sel { color:var(--rust); border-bottom-color:var(--rust); }
+  #start .tabs { width:260px; margin:0 0 6px; }
+  #start .tabs button { width:auto; font-size:18px; padding:10px 0 8px; border-radius:0; background:transparent;
+                        color:#8a7a66; border-bottom:3px solid transparent; }
+  #start .tabs button.sel { color:var(--rust); border-bottom-color:var(--rust); }
   /* 貝斯：5 條直的弦，由左到右低到高 */
   #bass { flex:1; display:none; grid-template-columns:repeat(5,1fr); gap:8px; padding:12px 18px; touch-action:none; }
   body.bass #pads { display:none; } body.bass #bass { display:grid; }
@@ -61,14 +66,14 @@
 </head>
 <body>
 <div id="start">
-  <h2>選一個樂器開始</h2>
-  <button id="go" data-inst="drums">🥁 打鼓</button>
-  <button id="go2" class="alt" data-inst="bass">🎸 彈貝斯</button>
-  <p>之後也可以隨時換。瀏覽器規定要先點一下才能出聲音。<br>iPhone 請關掉靜音鍵。</p>
+  <h2>選樂器分頁，再按開始</h2>
+  <div class="tabs"><button data-inst="drums">🥁 鼓</button><button data-inst="bass">🎸 貝斯</button></div>
+  <button id="go">開始</button>
+  <p>進來後上方分頁也能隨時換。瀏覽器規定要先點一下才能出聲音。<br>iPhone 請關掉靜音鍵。</p>
 </div>
 <header><h1>DrumSync <small id="mode"></small></h1><span id="conn">未連線</span></header>
 <div id="players"></div>
-<div id="instsw"><button data-inst="drums">🥁 鼓</button><button data-inst="bass">🎸 貝斯</button></div>
+<div id="instsw" class="tabs"><button data-inst="drums">🥁 鼓</button><button data-inst="bass">🎸 貝斯</button></div>
 <div id="pads"></div>
 <div id="bass"></div>
 <div id="hint"></div>
@@ -124,13 +129,13 @@ function setInst(v) {
   inst = v === "bass" ? "bass" : "drums";
   localStorage.setItem("drumsync.inst", inst);
   document.body.classList.toggle("bass", inst === "bass");
-  document.querySelectorAll("#instsw button").forEach((b) => b.classList.toggle("sel", b.dataset.inst === inst));
+  document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("sel", b.dataset.inst === inst));
   $("hint").textContent = HINT[inst];
   send(JSON.stringify({ type: "inst", inst }));   // 告訴電腦和其他人我現在彈什麼
 }
-document.getElementById("instsw").addEventListener("click", (e) => {
+document.querySelectorAll(".tabs").forEach((t) => t.addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (b) setInst(b.dataset.inst);
-});
+}));
 let ctx, buffers = [], ws;
 let me = null;               // 自己是幾號玩家（伺服器在 hello 裡告訴我們）
 let roster = [];             // [{id, name, mode}]
@@ -313,11 +318,10 @@ if (ON_PAGES && !PARAMS.get("ws")) {
     "<p>請用電腦畫面上的 QR code 打開這個網頁。<br>（電腦要用 --tunnel 啟動）</p>";
 }
 
-const startBtns = [$("go"), $("go2")].filter(Boolean);
+const startBtns = [$("go")].filter(Boolean);
 startBtns.forEach((b) => b.onclick = () => start(b));
 async function start(btn) {
   const label = btn.textContent;
-  setInst(btn.dataset.inst);
   startBtns.forEach((b) => (b.disabled = true));
   btn.textContent = "載入聲音中…";
   try {
