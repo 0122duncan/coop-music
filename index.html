@@ -41,7 +41,8 @@
   .pad.str { flex-direction:column; justify-content:flex-end; padding-bottom:16px; font-size:22px; min-height:260px;
              border-color:#B8C6DC; background:linear-gradient(#fff,#F2F5FA); }
   .pad.str::before { content:""; position:absolute; top:10px; bottom:58px; left:50%; transform:translateX(-50%);
-                     background:#8a8f99; border-radius:2px; }
+                     width:var(--w,3px); background:#8a8f99; border-radius:2px; }
+  #pad10{--w:6px} #pad11{--w:5px} #pad12{--w:4px} #pad13{--w:3px} #pad14{--w:2px}
   .pad.str small { font-size:11px; font-weight:400; color:#777; }
   .pad.str.on small { color:#fff; }
   #hint { text-align:center; font-size:12px; color:#777; margin:-4px 0 8px; }
