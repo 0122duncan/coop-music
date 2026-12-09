@@ -628,9 +628,6 @@ async function connect() {
 function setConn(t, c) { $("conn").className = c; $("conn").title = t; $("connText").textContent = t;
   if (c === "bad") $("ping").textContent = t.length > 8 ? t : "斷線"; }
 
-if (ON_PAGES && !PARAMS.get("ws")) {
-  $("start").innerHTML = "<p>請用電腦畫面上的 QR code 打開這個網頁。<br>（電腦要用 --tunnel 啟動）</p>";
-}
 
 $("go").onclick = () => start($("go"));
 async function start(btn) {
