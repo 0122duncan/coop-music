@@ -312,11 +312,12 @@ function stopRTC() {
   if (pc) { pc.close(); pc = null; dc = null; send(JSON.stringify({ type: "rtc-close" })); }
   rtcStatus("");
 }
+let iceServers = null;  // 電腦在 hello 裡給（有 TURN 時含中繼帳密）
 async function startRTC() {
   stopRTC();
   if (!window.RTCPeerConnection) return rtcStatus("這個瀏覽器不支援 WebRTC");
   rtcStatus("接通中…");
-  const p = pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+  const p = pc = new RTCPeerConnection({ iceServers: iceServers || [{ urls: "stun:stun.l.google.com:19302" }] });
   dc = p.createDataChannel("hits", { ordered: false, maxRetransmits: 0 });
   dc.binaryType = "arraybuffer";
   dc.onmessage = (e) => onHit(e.data);
@@ -349,7 +350,6 @@ function connect() {
     setConn("已連線", "ok");
     send(JSON.stringify({ type: "inst", inst }));
     send(JSON.stringify({ type: "net", net: document.getElementById("net").value }));
-    if (rtcSel.value === "rtc") startRTC();
     let n = 0;
     const ping = () => send(JSON.stringify({ type: "ping", t0: performance.now() }));
     // 剛連上時密集校時 5 次，之後每秒一次
@@ -365,6 +365,8 @@ function connect() {
     else if (m.type === "hello") {
       $("mode").textContent = m.mode === "tunnel" ? "跨網路" : "區網";
       me = m.player ?? null;
+      iceServers = m.ice || null;
+      if (rtcSel.value === "rtc") startRTC();  // 等拿到 iceServers 才建 UDP
       document.documentElement.style.setProperty("--me", color(me ?? 1));
       renderPlayers();
     } else if (m.type === "players") { roster = m.list || []; renderPlayers(); }
