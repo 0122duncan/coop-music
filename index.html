@@ -99,6 +99,7 @@
     <div>RTT（EWMA）<b id="rtt">–</b></div>
     <div>DevRTT<b id="dev">–</b></div>
     <div>序號缺漏<b id="gap">0</b></div>
+    <div>手機喇叭延遲<b id="audlat">–</b></div>
   </div>
   <p style="font-size:12px;color:#777">點玩家可以把那個人靜音（只影響這支手機）。</p>
 </div>
@@ -125,6 +126,10 @@ async function loadConfig() {
   return false;
 }
 const $ = (id) => document.getElementById(id);
+// 這個分頁的身分：重連時帶著它，電腦就會把原本的玩家編號和顏色還給我們（存 sessionStorage，所以同一支手機開兩個分頁是兩個人）
+const CID = sessionStorage.getItem("drumsync-cid") || (() => {
+  const c = Math.random().toString(36).slice(2, 10); sessionStorage.setItem("drumsync-cid", c); return c; })();
+let bootId = null;     // 電腦這次啟動的編號；變了就代表電腦重開過，舊的校時樣本全部作廢
 
 // 和 protocol.py 的 PADS 同順序：0~9 鼓，10~14 貝斯
 const BASS0 = 10;
@@ -226,8 +231,13 @@ function onPong(m) {
   offset = samples.reduce((a, b) => (b.rtt < a.rtt ? b : a)).off;
   $("rtt").textContent = estRTT.toFixed(1) + " ms";
   $("dev").textContent = devRTT.toFixed(1) + " ms";
-  // 上方顯示「和主機的延遲」：單程 ≈ 來回的一半
-  $("ping").textContent = `延遲 ${(estRTT / 2).toFixed(0)} ms`;
+  // 上方顯示「和主機的延遲」：單程 ≈ 來回的一半。顏色照合奏研究的門檻：≤25 舒適、≤40 還能合、>40 會拖拍
+  // 用最近 8 次 RTT 的中位數，不用 EWMA：EWMA 被一開始的慢封包（例如網頁剛載入）拖住要 20 秒才降回來，畫面會一直顯示紅字
+  const rs = samples.map((x) => x.rtt).sort((a, b) => a - b);
+  const one = rs[rs.length >> 1] / 2;
+  $("ping").textContent = `延遲 ${one.toFixed(0)} ms`;
+  $("ping").style.color = one <= 25 ? "#3f8f4f" : one <= 40 ? "#b8860b" : "#c0392b";
+  $("audlat").textContent = audioLatency() === null ? "–" : audioLatency().toFixed(0) + " ms";
 }
 
 // ---------- 收到打擊（電腦或其他手機打的，也包括自己打的回音） ----------
@@ -252,7 +262,7 @@ function onHit(buf) {
   const sorted = [...lats].sort((a, b) => a - b);
   $("lat").textContent = lat.toFixed(1) + " ms";
   $("p95").textContent = sorted[Math.floor(sorted.length * 0.95)].toFixed(1) + " ms";
-  send(JSON.stringify({ type: "stat", seq, pad, latency: lat, rtt: estRTT, devrtt: devRTT }));
+  send(JSON.stringify({ type: "stat", seq, pad, latency: lat, rtt: estRTT, devrtt: devRTT, audio: audioLatency() }));
 }
 
 // ---------- 自己點軌道 → 馬上播（不等網路）＋ 判定 ＋ 送給電腦和其他人 ----------
@@ -521,6 +531,28 @@ function play(pad, vel, player) {
   out.connect(ctx.destination);
   src.start(0);
 }
+// 手機自己「按下到喇叭出聲」的延遲（瀏覽器回報的音訊緩衝 + 輸出延遲），網路延遲之外的另一段
+function audioLatency() {
+  if (!ctx) return null;
+  const v = (ctx.baseLatency || 0) + (ctx.outputLatency || 0);
+  return v > 0 ? v * 1000 : null;
+}
+// 防止螢幕自己變暗（一暗瀏覽器就會被暫停、連線斷掉）
+let wakeLock = null;
+async function keepAwake() {
+  try { if (navigator.wakeLock && !wakeLock && !document.hidden) {
+    wakeLock = await navigator.wakeLock.request("screen");
+    wakeLock.addEventListener("release", () => { wakeLock = null; });
+  } } catch {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  keepAwake();
+  // 從背景回來：連線可能早就死了但還沒觸發 onclose，直接檢查一次
+  if (ws && ws.readyState === 1 && PONG_TIMEOUT && performance.now() - lastRx > PONG_TIMEOUT) {
+    const old = ws; old.onmessage = null; old.onclose = null; try { old.close(); } catch {} onLost(old);
+  }
+});
 function unlockAudio() { if (ctx && ctx.state !== "running") ctx.resume().catch(() => {}); }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) unlockAudio(); });
 document.addEventListener("touchend", unlockAudio, { passive: true });
@@ -597,7 +629,7 @@ rtcSel.addEventListener("change", () => {
 });
 
 // ---------- 連線 ----------
-let pingTimer, burstTimer, fails = 0, lastRx = 0;
+let pingTimer, burstTimer, fails = 0, lastRx = 0, lastChartMsg = null;
 const PONG_TIMEOUT = +(PARAMS.get("pongto") || 3000);   // 0 = 關掉（實驗對照用）
 function send(s) { if (ws && ws.readyState === 1) ws.send(s); }
 async function connect() {
@@ -605,7 +637,7 @@ async function connect() {
     setConn("找不到電腦位址：等電腦開好遊戲（約 1 分鐘）", "bad");
     return setTimeout(connect, 5000);
   }
-  ws = new WebSocket(WS_URL);
+  ws = new WebSocket(WS_URL + (WS_URL.includes("?") ? "&" : "?") + "cid=" + CID);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     ws.everOpen = true;
@@ -632,6 +664,9 @@ async function connect() {
     let m; try { m = JSON.parse(e.data); } catch { return; }
     if (m.type === "pong") onPong(m);
     else if (m.type === "chart") {
+      // 重連時電腦會再送一次同樣的譜面：內容沒變就不要重置，分數和 combo 才不會因為斷線歸零
+      if (e.data === lastChartMsg) return;
+      lastChartMsg = e.data;
       chart = { drums: m.drums || DEFAULT_CHART.drums, bass: m.bass || DEFAULT_CHART.bass,
                 vocal: { lanes: [], notes: (m.vocal && m.vocal.notes) || [] } };
       if (!chart.drums.lanes.length) chart.drums = DEFAULT_CHART.drums;
@@ -647,6 +682,11 @@ async function connect() {
     else if (m.type === "rtc-error") { rtcStatus("❌ 電腦端：" + m.msg); pc && pc.close(); pc = dc = null; }
     else if (m.type === "hello") {
       $("mode").textContent = m.mode === "tunnel" ? "跨網路" : "區網";
+      if (m.boot && bootId !== null && m.boot !== bootId) {
+        // 電腦重開了：伺服器時鐘從 0 重新算、序號也重來，舊的校時和統計不能再用
+        samples = []; estRTT = null; devRTT = 0; offset = null; lastSeq = 0; lats = []; lastChartMsg = null;
+      }
+      bootId = m.boot || bootId;
       me = m.player ?? null;
       iceServers = m.ice || null;
       if (rtcSel.value === "rtc") startRTC();
@@ -666,7 +706,7 @@ function onLost(sock) {
     setTimeout(connect, fails ? Math.min(5000, 1000 * fails) : 100);
 }
 function setConn(t, c) { $("conn").className = c; $("conn").title = t; $("connText").textContent = t;
-  if (c === "bad") $("ping").textContent = t.length > 8 ? t : "斷線"; }
+  if (c === "bad") { $("ping").textContent = t.length > 8 ? t : "斷線"; $("ping").style.color = ""; } }
 
 
 $("go").onclick = () => start($("go"));
@@ -697,6 +737,7 @@ async function start(btn) {
     return;
   }
   $("start").remove();
+  keepAwake();
   if (inst === "vocal") startMic();
   resize();
   connect();
